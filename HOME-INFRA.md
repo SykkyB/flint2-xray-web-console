@@ -10,7 +10,7 @@
 | Hostname | Role | Subnet | OS | SSH alias |
 |----------|------|--------|----|-----------| 
 | **flint2** | основной роутер, gateway, XRAY-сервер. Wi-Fi: `XXX.v24` (2.4 ГГц, HE40) / `XXX.v52` (5 ГГц, HE80), регион **US — временно, тест с 2026-11-10** (заводской DE, возврат `revert-de.sh`, см. 5.1f) | 192.168.100.1 | OpenWrt 21.02 (GL-MT6000) | `flint2` |
-| **ryzen4700** | домашний сервер, Immich + бот, cloudflared, media-srv (Jellyfin + *arr + Jellyseerr + Searcharr), **butler-home-ai** (Telegram→Claude агент по инфре), **domovoy** (голосовой помощник по хозяйству: списки/календарь/напоминалки) + **Mealie** (рецепты) | 192.168.100.5 | Ubuntu 24.04 | `ryzen4700` |
+| **ryzen4700** | домашний сервер, Immich + бот, cloudflared, media-srv (Jellyfin + *arr + Jellyseerr + Searcharr), **butler-home-ai** (Telegram→Claude агент по инфре), **domovoy** (голосовой помощник по хозяйству: списки/календарь/напоминалки) + **Mealie** (рецепты) | 192.168.100.5 | Ubuntu 24.04; системный NVMe **Samsung PM981a 1 ТБ** (MZVLB1T0HBLR, DRAM, Gen3) с **2026-12-01**, корень 936G; dd-клон с Micron 2200 512 ГБ, см. 5.2a | `ryzen4700` |
 | **beryl** | travel-роутер, sing-box VPN-клиент; дома — репитер к flint2 (wwan `apclii0`, 192.168.100.x). **С 2026-10-26 это Beryl 7 (GL-MT3600BE)**, бывший CN-юнит: 2026-10-27 код региона в Factory перешит на US, панель стоковая (см. 5.3c) | 192.168.200.1 | OpenWrt 21.02 (GL-MT3600BE), прошивка **4.9.0** | `beryl`, `beryl7` |
 | **beryl-ax** | бывший тревел-роутер Beryl AX (GL-MT3000), 4.11.2 (с 2026-11-25), полностью рабочий; кандидат в mesh-узел на кухню (5.3b) | — | OpenWrt 21.02 (GL-MT3000) | — |
 | **xiaomi** | Xiaomi Redmi Router AC2100 (RM2100, MT7621A) на **Kwrt 24.10-SNAPSHOT** — тупая точка/свитч в LAN за flint2 (порт `lan2`, гигабит). Радио выключено владельцем, Wi-Fi не раздаёт; DHCP-сервер выключен (`dhcp.lan.ignore=1`), маршрутизация через flint2. Взят под документацию и бэкап 2026-11-27, см. 5.1j | 192.168.100.2 | Kwrt 24.10-SNAPSHOT (ядро 6.6.118) | `xiaomi` |
@@ -742,6 +742,8 @@ ssh flint2 'ubus -S call gl-session call "{\"module\":\"upgrade\",\"func\":\"upg
 
 ### 5.2 Восстановление ryzen4700
 
+> Системный диск с **2026-12-01** — **Samsung PM981a 1 ТБ** (`MZVLB1T0HBLR-000L7`, S/N `S4EMNF0N310083`, FW `5M2QEXF7`, Gen3 x4, 1 ГБ DRAM), побайтовый клон старого Micron 2200 512 ГБ (S/N `1950274230F6`, теперь запасной в ящике), корень расширен до 936G. Попытка 2026-11-30 на Fanxiang S660 (DRAM-less) откачена: диск отваливался в слоте M.2. Разметка, инварианты загрузки, runbook и журнал — `ryzen4700-homesrv/NVME-MIGRATION-PLAN.md` (копия в Obsidian `ryzen-NVME-MIGRATION-PLAN.md`). См. 5.2a.
+
 ```bash
 # 1. С Mac скачиваем последний снапшот
 rclone copy r2:sys-lab-home-backups/system-snapshots/ /tmp/restore/ --max-age 7d
@@ -794,6 +796,17 @@ ssh ryzen4700 'cd /srv/vanilla-sky && docker compose up -d'
 # 10. rsnapshot восстановит фотки Immich из /mnt/sda1/immich-backup/daily.X
 # Это отдельный путь (нерсе R2-бэкап).
 ```
+
+### 5.2a Миграция системного NVMe ryzen 512 ГБ → 1 ТБ (2026-11-30 Fanxiang — откат; 2026-12-01 PM981a — успех)
+
+- **2026-12-01, итог:** б/у Samsung PM981a 1 ТБ (SMART: 0 % used, 15.4 TB written, 2088 ч, 0 media errors) → тот же runbook: `dd` через бокс RTL9210 за 1204 с (424 МБ/с; `blkdiscard` через мост не поддерживается), замена, первый бут чистый (DRAM-диск, строки HMB нет, `missing or invalid SUBNQN` — штатно для Samsung OEM), `growpart`/`pvresize`/`lvextend`/`resize2fs`/`fstrim` онлайн → `/` 936G. Простой сервисов ≈ 40 мин. Скрипты остались в `/root/nvme-migration/`.
+- **Итог дня:** клон и первый бут прошли штатно, но **Fanxiang S660 в слоте M.2 дважды отвалился от шины** через ~5 мин после загрузки (12:23 UTC сразу после `fstrim -av` на 633 GiB и 19:41 UTC без TRIM): на консоли `Buffer I/O error on dev nvme0n1p2 … lost sync page write`, `JBD2: I/O error when updating journal superblock`, journald не пишет; в сохранённом журнале ошибок nvme нет — диск перестаёт принимать записи раньше, чем ядро успевает их сохранить. Через USB-бокс RTL9210 тот же диск работал безупречно (12 дней Time Machine + 15 мин `dd`). ~20:00 UTC **откат на Micron** (вынуть Fanxiang, вставить Micron, бут чистый, `tune2fs -c -1`). Версия на Fanxiang актуальна на 11:39 UTC.
+- **Гипотеза:** APST/ASPM на AMD Renoir с DRAM-less NVMe (S660: PS4 0.02 W, exit latency 60 мс; ядро разрешает его при `default_ps_max_latency_us=100000`). Не исключён брак/контакт. Варианты дальше — план §10: тест `nvme_core.default_ps_max_latency_us=0 pcie_aspm=off` через GRUB, BIOS ASPM, прошивка S660, либо диск с DRAM (SN770/SN850X/980 Pro/P5 Plus/KC3000).
+- **Как:** `dd` всего `nvme0n1` на Fanxiang S660 в USB-C боксе Realtek RTL9210 (10 Гбит/с, `uas`), затем физическая замена и онлайн `growpart`/`pvresize`/`lvextend`/`resize2fs`. 512 ГБ за 903 с (567 МБ/с), EFI и /boot сверены `cmp`, UUID/PARTUUID идентичны → UEFI-запись `Boot0001 ubuntu` (по PARTUUID EFI) и grub/fstab (по UUID LVM/ext4) ничего менять не потребовали. Простой сервисов ≈ 40 мин.
+- **Порядок остановки, который важен:** сначала `cron` (иначе watchdog'и перезапускают контейнеры), затем `docker stop immich_*` (у них `restart=always`), затем **`systemctl stop docker.socket docker containerd`** — контейнеры `unless-stopped` (media-srv, domovoy, butler, vanilla-sky, cloudflared, diun) нельзя гасить через `docker stop`/`compose stop`, иначе после ребута они не поднимутся. Принудительный полный fsck на первом буте — `tune2fs -c 1` до клона, `tune2fs -c -1` после.
+- **Root без пароля на ryzen** (sudo у sykkyb с паролем): `docker run --rm -i --privileged --pid=host alpine:latest nsenter -t 1 -m -u -n -i -- bash -s`. Длинные root-задачи, переживающие остановку docker, — через `systemd-run --unit=…` изнутри nsenter (unit уходит под host-systemd). Скрипты миграции остались в `/root/nvme-migration/`.
+- **Старый Micron 2200:** SMART показывал 31 976 Media and Data Integrity Errors и 88 unsafe shutdowns при полностью чистом чтении всего диска — как системный больше не использовать; план — Time Machine Mac в том же боксе (история TM с 18.11 потеряна осознанно).
+- ⚠️ **RTC ryzen сбрасывается при полном обесточивании:** на первом буте ядро выставило часы из CMOS в `2021-01-01T00:00:34` (`rtc_cmos: setting system clock`), systemd-timesyncd восстановил из сохранённой метки, NTP досинхронизировал за секунды. Вероятно села/отсутствует батарейка CMOS. Симптом: в `journalctl --list-boots` фальшивое время старта, у ext4 «Last checked 2021». На работу не влияет, пока есть сеть и NTP.
 
 ### 5.3 Восстановление beryl
 
