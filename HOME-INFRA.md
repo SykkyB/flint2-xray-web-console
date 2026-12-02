@@ -21,7 +21,17 @@
 - `seerr.media.sys-lab.xyz:8443` → ryzen4700 (тот же DNAT, Caddy :8443 → seerr:5055), **добавлено 2026-09-23**, см. 6.7b
 - `vpn.sys-lab.xyz:9443` → flint2, XRAY VLESS+Reality (Vision, dest www.cloudflare.com) для VPN-клиентов. **Порт 9443, не 8443** (8443 — DNAT на Caddy ryzen, см. выше); Xray **26.11.9** с 2026-11-10, логи и ротация — §5.1e
 - `kitchen.sys-lab.xyz` → Mealie (рецепты domovoy) на ryzen, **через Cloudflare Tunnel** (cloudflared, published application route → `http://mealie:9000`, mealie в сети `proxy`) + **Cloudflare Access** (email-OTP, политика `household` = твой+женин email). TLS на edge Cloudflare, без проброса портов. API бота к Mealie идёт внутри docker (`http://mealie:9000`), мимо Access.
+- `vpn3.sys-lab.xyz` → A `93.177.170.136` (не домашний IP; запись есть в зоне, назначение здесь не описано)
 - Публичный IP: `176.221.192.204` (домашний провайдер на flint2). ONT Silknet — **CABSAT GM203-7B** (GPON, bridge-режим, публичный IP уезжает прямо на flint2, двойного NAT нет). Тариф **TURBO** (max 100 Мбит, «actual available» 80). **С 2026-11-27 WAN-линк 1 Гбит/с** — до этого 100 Мбит из-за Fast-Ethernet-порта ONT, см. 5.1j
+
+**Домен `sys-lab.xyz` — регистратор и DNS (обновлено 2026-12-02):**
+- **Регистратор — Cloudflare Registrar с 2026-12-02** (IANA ID 1910). До этого GoDaddy (регистрация 2025-12-24, приватность через Domains By Proxy). Перенос занял ~10 минут и прошёл без простоя: NS не менялись.
+- **Оплачен до 2027-12-24** (перенос добавил год к прежней дате 2026-12-24). Продление по себестоимости, ~$11–12/год; автопродление у Cloudflare включено по умолчанию — зависит от рабочей карты в Billing.
+- **DNS — тоже Cloudflare**, NS `derek.ns.cloudflare.com` / `indie.ns.cloudflare.com`. Cloudflare Registrar не позволяет держать DNS у другого провайдера. DNSSEC выключен (DS нет), включается одной кнопкой в зоне.
+- **Записи зоны** (на 2026-12-02, собраны запросами снаружи, а не выгрузкой из дашборда): A `vpn`, `immich`, `jellyfin.media`, `seerr.media` → `176.221.192.204` (все **DNS only**, серое облако); A `vpn3` → `93.177.170.136`; `kitchen` — проксируется (Cloudflare Tunnel). MX/TXT/CAA нет, почты на домене нет. Wildcard-сертификат `*.media.sys-lab.xyz` Caddy получает через DNS-01 по `CF_API_TOKEN` (6.7) — от регистратора не зависит.
+- **Лок после переноса:** до ~2027-01-31 домен нельзя перенести к другому регистратору (60 дней, ICANN). WHOIS-данные владельца Cloudflare скрывает бесплатно.
+- **Зона `sys-lab.xyz` в AWS Route 53 была мёртвым дубликатом** (делегация всегда шла на Cloudflare) и удалена 2026-12-01. В GoDaddy и AWS по домену больше ничего нет.
+- Проверка: `whois sys-lab.xyz | grep -iE "registrar:|expiry|name server|status"` или без задержек whois — `curl -s https://rdap.centralnic.com/xyz/domain/sys-lab.xyz`.
 
 ---
 
@@ -910,6 +920,8 @@ cat watchdog-config-backup-2026-05-04_2215/cloudflare-worker/worker.js
 
 Эти сервисы пересоздаются вручную через UI (нет API-export'а на free плане).
 
+**DNS-зона `sys-lab.xyz` (Cloudflare):** автоматического бэкапа зоны нет. Известные записи перечислены в §1 («Записи зоны»), их шесть, восстанавливаются руками в Cloudflare → DNS → Records; там же Import and Export → Export отдаёт зону файлом.
+
 ### 5.6 Восстановление media-srv (restic из /backup)
 
 Сценарий: ryzen переустановлен / SSD заменён / configs повреждены. Сам медиа-контент (`/mnt/media/`) на USB-диске WD My Passport не теряется при переустановке системы, поэтому восстанавливаем только `/opt/appdata/`.
@@ -1312,6 +1324,8 @@ ssh ryzen4700 'docker run --rm --network immich_default \
 | **domovoy** пароль шифрования бэкапа | = butler (`~/butler-home-ai/.backup-pass`) + **зашифрованные заметки** |
 | **system-config-backup** пароль шифрования снапшота | `flint2:/etc/system-backup.pass` (chmod 600) + **зашифрованные заметки** |
 | **Immich API key `dji-library`** (админ; library-скан + альбом-скрипт, см. 6.8) | **зашифрованные заметки** (создан 2026-08-04 в Immich UI → Account Settings → API Keys; при утере — просто создать новый там же) |
+| **Домен `sys-lab.xyz`** — регистрация (с 2026-12-02) и DNS-зона | аккаунт **Cloudflare** (Domain Registration + DNS); логин и 2FA — у владельца. В GoDaddy домена больше нет |
+| Cloudflare API token для DNS-01 (`*.media.sys-lab.xyz`) | `ryzen4700:/etc/systemd/system/caddy.service.d/env.conf` (`CF_API_TOKEN`), см. 6.7 |
 
 **Ничего из этого не должно попасть в git.** Все паттерны секретов ловятся .gitignore'ами в соответствующих репах.
 
@@ -1332,3 +1346,4 @@ ssh ryzen4700 'docker run --rm --network immich_default \
 11. **`flint2-backups/` и `beryl-backups/` — только на Mac, не в git** (в iCloud Drive лежит старая ручная копия, на 23.11 без файлов этого дня). Там prefw-tarball'ы (дубль на USB роутера и в R2), образы прошивок (скачиваются заново), дамп Factory Beryl 7 (дубль в R2) и `UPGRADE-PLAN-*.md` flint2 (**единственная копия**). Скрипты восстановления оттуда вынесены в git 2026-11-23.
 12. ~~Логи prplMesh в `/tmp` на flint2~~ — закрыто дважды: 2026-11-25 выключением mesh и 2026-11-27 прошивкой **4.11.3**, где GL добавили лимит на логи (5.1k). Если mesh когда-нибудь включать снова — проверить `du -sk /tmp/beerocks/logs` через сутки, лимит на слово пока не проверен.
 13. **Ключи и пароли после CSA-2026-01 не менялись, GoodCloud оставлен включённым** (решения владельца, подтверждены 25.11 после чистой проверки всех трёх роутеров). GL.iNet советуют менять всё, что хранится на роутере, бывавшем в их облаке, даже при чистой проверке: на flint2 — ключи WG-сервера, `/root/.ssh/id_ed25519` (доступ к ryzen), Reality-ключи xray, R2-токен, `system-backup.pass`, токены Telegram, пароль админки; на Beryl — ключи WG, VLESS-профили, R2-токен.
+14. **Домен `sys-lab.xyz` — единая точка отказа, алёрта на срок нет.** Если домен истечёт (2027-12-24, автопродление упрётся в недействительную карту в Cloudflare Billing) или Cloudflare потребует подтвердить email владельца и письмо останется без ответа 15 дней — NS заменяются парковочными, и разом падают `vpn`, `immich`, `jellyfin.media`, `seerr.media`, `kitchen`. exit1.dev (Layer 3) поймает это только по факту. Workaround: раз в полгода смотреть Cloudflare → Domain Registration (срок, Auto-renew = On, карта) и не пропускать письма Cloudflare про домен. Запасного домена нет.
