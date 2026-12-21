@@ -188,13 +188,30 @@ if ! grep -q 'mkdir -p /var/lib/samba/private' /etc/rc.local 2>/dev/null; then
     run "sed -i 's|^exit 0|mkdir -p /var/lib/samba/private /var/run/samba/msg.lock /var/lock /var/cache/samba\nexit 0|' /etc/rc.local"
 fi
 
+# Сразу после первого бута прошивка сама доставляет пакеты (keep_package) и держит
+# /var/lock/opkg.lock ~1 мин: 20.12.2026 из-за этого не встали zoneinfo-asia/transmission/
+# htop/nano, а скрипт вернул rc=0. Поэтому ждём лок (до 180 с) и в конце падаем, если что-то не встало.
+OPKG_FAILED=""
+opkg_try() {
+    echo "+ opkg $*"; [ "$DRY" = 1 ] && return 0
+    end=$(( $(date +%s) + 180 ))
+    while :; do
+        out=$(opkg "$@" 2>&1); rc=$?
+        echo "$out" | grep -q 'Could not lock' || { echo "$out" | tail -3; return $rc; }
+        [ "$(date +%s)" -lt "$end" ] || { echo "  opkg занят дольше 180 с"; return 1; }
+        echo "  opkg занят (прошивка доставляет пакеты), жду..."; sleep 5
+    done
+}
 if [ "$OPKG" = 1 ]; then
     echo "--- opkg"
     NEED=""
     for pkg in $PKGS; do opkg list-installed 2>/dev/null | grep -q "^$pkg " || NEED="$NEED $pkg"; done
     if [ -n "$NEED" ]; then
-        run opkg update
-        for pkg in $NEED; do run opkg install "$pkg" || echo "  (не поставился: $pkg)"; done
+        opkg_try update || echo "  (opkg update с ошибками — пробую ставить по старым спискам)"
+        for pkg in $NEED; do
+            opkg_try install "$pkg" || { echo "  (не поставился: $pkg)"; OPKG_FAILED="$OPKG_FAILED $pkg"; continue; }
+            [ "$DRY" = 1 ] || opkg list-installed 2>/dev/null | grep -q "^$pkg " || { echo "  (после install нет в списке: $pkg)"; OPKG_FAILED="$OPKG_FAILED $pkg"; }
+        done
     else
         echo "все пакеты уже стоят: $PKGS"
     fi
@@ -253,6 +270,10 @@ lsmod 2>/dev/null | grep -q port_forward && echo "kmod pf:        loaded" || ech
 for f in /usr/share/zoneinfo/Asia/Tbilisi /etc/rclone/rclone.conf /etc/system-backup.pass /etc/disk-watchdog.env /www/xray-panel-launcher.js; do ex "$f" && echo "ok:             $f" || echo "MISSING:        $f"; done
 grep -q xray-panel-launcher /www/gl_home.html 2>/dev/null && echo "gl_home patch:  present" || echo "gl_home patch:  ABSENT -> deploy/install.sh flint2"
 echo "sysupgrade -l:  $(sysupgrade -l 2>/dev/null | grep -c xray) путей с xray (ожидаем >=5)"
+if [ -n "$OPKG_FAILED" ]; then
+    echo "ОШИБКА: не поставились пакеты:$OPKG_FAILED — повтори скрипт (он идемпотентен) или opkg install вручную"
+    exit 3
+fi
 REMOTE
 
 say "готово. Дальше: cd $REPO && deploy/install.sh $HOST  (пере-патч gl_home.html), затем проверки UI из flint2-backups/UPGRADE-PLAN-4.11.0.md §6.4 и внешний тест 8443/9443 (HOME-INFRA §5.1h)."
