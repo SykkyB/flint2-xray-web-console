@@ -859,6 +859,8 @@ ssh ryzen4700 'sudo install -m 755 ryzen4700/usr/local/bin/system-config-readroo
   sudo chmod 440 /etc/sudoers.d/system-config-backup'
 
 # 9. Запустить контейнеры
+# Immich с 2026-12-22: Postgres 19, кластер в pgdata/19 (не в корне pgdata) — образ
+# postgres:19-vectorchord1.5.0 находит его сам. Восстановление из SQL-дампа — см. 6.10.
 ssh ryzen4700 'cd /srv/immich && docker compose up -d'
 ssh ryzen4700 'cd /srv/cloudflared && docker compose up -d'
 ssh ryzen4700 'cd /srv/vanilla-sky && docker compose up -d'
@@ -1188,7 +1190,7 @@ curl -X POST https://exit1-telegram-relay.alexandr-rachok.workers.dev \
 | Стек | Где конфиг | Лимиты заданы как | Healthchecks |
 |------|------------|-------------------|--------------|
 | media-srv (8 контейнеров) | `/opt/media-srv/docker-compose.yml` (git) | `deploy.resources.limits` + `reservations` | Все 7 с HTTP — кастомные; Jellyfin — встроенный; Searcharr — без (нет HTTP) |
-| immich (4 контейнера) | `/srv/immich/docker-compose.override.yml` (НЕ в git, не трогает upstream) | legacy `mem_limit` + `cpus` (потому что upstream уже задаёт `cpus:` для machine-learning) | Встроенные в образы |
+| immich (4 контейнера) | `/srv/immich/docker-compose.override.yml` (НЕ в git, не трогает upstream; с 2026-12-22 владелец `sykkyb`, был root — см. 6.10) | legacy `mem_limit` + `cpus` (потому что upstream уже задаёт `cpus:` для machine-learning) | Встроенные в образы |
 | vanilla-sky (2 контейнера) | `~/Documents/projects/home-lab/ryzen4700-homesrv/vanilla-sky/docker-compose.yml` (git) | `deploy.resources.limits` | Кастомные (heartbeat-файл / HTTP /health) |
 | cloudflared (1 контейнер) | `/srv/cloudflared/docker-compose.override.yml` (НЕ в git, не трогает upstream) | `deploy.resources.limits` | Нет (cloudflared не имеет встроенного, добавление curl/wget не оправдано) |
 
@@ -1197,11 +1199,11 @@ curl -X POST https://exit1-telegram-relay.alexandr-rachok.workers.dev \
 | Стек | Сумма limits | Доля от 32 GiB |
 |------|--------------|---------------|
 | media-srv | ~10 GiB | 31% |
-| immich | ~7.25 GiB | 23% |
+| immich | ~9.25 GiB (server 2g, ML 4g, **database 3g** с 2026-12-22, redis 256m) | 29% |
 | vanilla-sky | 256 MiB | <1% |
 | cloudflared | 128 MiB | <1% |
-| **итого compose-лимиты** | **~17.6 GiB** | **55%** |
-| host + buffers + page cache | ~14 GiB | 45% |
+| **итого compose-лимиты** | **~19.6 GiB** | **61%** |
+| host + buffers + page cache | ~12 GiB | 39% |
 
 Лимиты — потолок, не reservation. Фактическое потребление в idle ~3-4 GiB суммарно (immich-ml ест больше всех когда индексирует, jellyfin — когда транскодит).
 
@@ -1298,7 +1300,7 @@ client
 - **Разблокировка Jellyfin после lockout:** `ssh ryzen4700 jellyfin-unlock SykkyB` (скрипт `/usr/local/sbin/jellyfin-unlock`, запускать как sykkyb: останавливает контейнер на ~10 с, делает копию `jellyfin.db.bak-unlock-*`, обнуляет `InvalidLoginAttemptCount` и снимает право `IsDisabled` (Permissions.Kind=2), стартует контейнер). Нужен, потому что единственный пользователь = админ, и через UI разблокировать некому. Внимание: неудачные логины через Seerr тоже считаются в Jellyfin.
 - Все новые файлы в `RYZEN_PATHS` system-config-backup (Pipeline 1). Бэкапы «до»: `Caddyfile.bak-2026-09-23{,b,c}`, `network.xml.bak-2026-09-23`.
 - **Живые тесты 2026-09-24:** (а) fail2ban снаружи (Mac без VPN, Silknet GE): 5 неверных логинов → 401, шестой запрос — connection refused, порт 8443 закрыт для адреса целиком (Jellyfin/Immich/Seerr); бан снят вручную `unbanip`. (б) Алерты exit1.dev: временный `handle` в Caddy отдавал 503 только для 187.77.85.132 на jellyfin/seerr → через ~10 мин пришли DOWN в Telegram, после снятия заглушки — UP. Схема теста без даунтайма для пользователей; повторять так же.
-- **Обновления образов (пункт 8, решено 2026-09-23): только уведомления, обновление руками.** Diun (`crazymax/diun`, контейнер `diun`, стек `/srv/diun/`: `docker-compose.yml`, `diun.yml`, `images.yml`, `.env` с TG-кредами того же бота, что watchdog) раз в сутки в 09:00 (Asia/Tbilisi) сверяет digest тегов `jellyfin/jellyfin:latest`, `ghcr.io/seerr-team/seerr:latest`, `ghcr.io/immich-app/immich-server:v3` (file-provider, без docker.sock) и шлёт в Telegram «🔔 Новая версия образа …». Первый прогон без уведомлений. Обновить: `cd /opt/media-srv && docker compose pull jellyfin seerr && docker compose up -d jellyfin seerr`; Immich — по release notes в `/srv/immich` (сервер + ML согласованно). Watchtower сознательно не ставили: Immich нельзя обновлять вслепую. Тест доставки: `docker exec diun diun notif test`. Состояние: `docker exec diun diun image list`. На 2026-09-23: Jellyfin 12.1.0 и Seerr 3.4.1 актуальны, Immich 3.2.1 при последней 3.2.2.
+- **Обновления образов (пункт 8, решено 2026-09-23): только уведомления, обновление руками.** Diun (`crazymax/diun`, контейнер `diun`, стек `/srv/diun/`: `docker-compose.yml`, `diun.yml`, `images.yml`, `.env` с TG-кредами того же бота, что watchdog) раз в сутки в 09:00 (Asia/Tbilisi) сверяет digest тегов `jellyfin/jellyfin:latest`, `ghcr.io/seerr-team/seerr:latest`, `ghcr.io/immich-app/immich-server:v3` (file-provider, без docker.sock; **с 2026-12-22 Immich на `:v4`, а Diun всё ещё смотрит `:v3`** — см. §8 п.21) и шлёт в Telegram «🔔 Новая версия образа …». Первый прогон без уведомлений. Обновить: `cd /opt/media-srv && docker compose pull jellyfin seerr && docker compose up -d jellyfin seerr`; Immich — по release notes в `/srv/immich` (сервер + ML согласованно). Watchtower сознательно не ставили: Immich нельзя обновлять вслепую. Тест доставки: `docker exec diun diun notif test`. Состояние: `docker exec diun diun image list`. На 2026-09-23: Jellyfin 12.1.0 и Seerr 3.4.1 актуальны, Immich 3.2.1 при последней 3.2.2.
 - **Гео-фильтр tcp/8443 (пункт 9, сделано 2026-09-23).** На ryzen nftables-таблица `inet geo8443` (hook input, priority -5): на порт 8443 пускаются только LAN/WG (`192.168.100.0/24`, `10.1.0.0/24`, `127/8`, `172.16/12`), страны из `/etc/geo8443/countries` (**ge by ru tr am pl bg** — Грузия, Беларусь, Россия, Турция, Армения, Польша, Болгария; коды ipdeny, по одному в строке) и CIDR из `/etc/geo8443/allow-extra.txt` (сейчас `187.77.85.132/32` — узел exit1.dev, Hostinger DE/Frankfurt; если чек начнёт флапать, расширить до `187.77.64.0/19`). Остальное: лог в kernel (`geo8443-drop`, лимит 6/мин) + drop. Режим в `/etc/geo8443/mode`: `drop` или `audit` (только лог `geo8443-deny`, ничего не блокирует — для проверки перед включением).
   - Скрипт `/usr/local/sbin/geo8443-update [--cached]`: качает aggregated-списки с ipdeny.com в `/var/lib/geo8443/*.zone` (кэш; при неудаче загрузки оставляет старый список), собирает `geo8443.nft` и применяет одной транзакцией (`add table` + `flush table` + декларация, без «дыры»). ~14.6k элементов после auto-merge, применение < 1 с.
   - systemd: `geo8443.service` (oneshot, при загрузке из кэша; `ExecStop` удаляет таблицу), `geo8443-refresh.timer` (понедельник 05:15 UTC ± 30 мин, обновляет списки). Проверка: `nft list chain inet geo8443 input` (counter на drop), `journalctl -k | grep geo8443`, `journalctl -t geo8443`. Кто-то свой заблокирован → `nft get element inet geo8443 allow_v4 { <IP> }`, добавить в `allow-extra.txt` и `geo8443-update --cached`.
@@ -1440,6 +1442,27 @@ ssh ryzen4700 'docker run --rm --network immich_default \
 - на flint2 (busybox) нет `stat` и `pgrep -x`: время файла — `date -r`, сервисы — по слушающим портам;
 - `Dub` в названии раздачи на зарубежном трекере — это английский дубляж; `[RUS]` у Erai-raws — список субтитров.
 
+### 6.10 Immich: мажорные обновления — v3 → v4.0.1 и Postgres 14 → 19 (2026-12-22)
+
+**Как пинится версия.** В `/srv/immich/.env` стоит `IMMICH_VERSION=v4` — это тег мажорной версии. `docker compose pull` подтягивает только последний патч внутри неё, поэтому плашка «Новое обновление!» в веб-интерфейсе при выходе новой мажорной версии **не лечится обычным pull** (так 22.12 «обновление» на 3.4.3 ничего не дало при доступной 4.0.1). Мажорный переход — руками по release notes и migration guide (`https://immich.app/blog/v4-migration`).
+
+**Шаг 1 — v3.4.3 → v4.0.1.**
+- Дамп БД до всех правок: `/srv/immich/pre-v4-dump.sql.gz` (207 МБ, ещё на pg14): `docker exec immich_postgres pg_dumpall --clean --if-exists -U postgresimi | gzip > pre-v4-dump.sql.gz`. Пользователь БД — `postgresimi`, **не** `postgres`.
+- `.env`: `IMMICH_VERSION=v3` → `v4`; в `immich-server` добавлен рекомендуемый том `./cache:/cache` (каталог `/srv/immich/cache`, эфемерные данные). Копии: `.env.bak-pre-v4`, `docker-compose.yml.bak-pre-v4`.
+- Требование v4 к VectorChord ≥ 0.4 у нас уже было выполнено (0.4.3). Остальные breaking changes — в API (Helmet по умолчанию, только JSON-тела, `allowUpload` у shared links по умолчанию false, мобильные клиенты v2 не поддерживаются). Мобильное приложение нужно 4.x (или 3.x).
+- В логах после старта два безвредных WARN: `LegacyRouteConverter "/api/*"` (сервер сам конвертирует) и `Yucca/BootstrapService ... time zone could not be resolved` (модуль FUTO Backups, на работу не влияет).
+
+**Шаг 2 — Postgres 14 → 19 (сразу следом).** На pg14 v4 работает, но разработчики его больше не поддерживают, а поддержку < 18 обещают убрать начиная с v5.
+- `docker compose down` → образ БД `ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf6…` заменён на `ghcr.io/immich-app/postgres:19-vectorchord1.5.0-upgrade` → `up -d database`. Скрипт образа `major-upgrade.sh` делает `pg_upgrade` в копирующем режиме: дропает vchord в старом кластере (каскадно удаляются `clip_index`/`face_index`), переносит данные, **старый кластер оставляет в `pgdata/14.bak`**, новый кладёт в `pgdata/19`. У нас заняло ~2 секунды.
+- Наш собственный `command: postgres -c shared_buffers=2GB ...` в compose апгрейду не мешает: он запускается, когда первый аргумент — `postgres`.
+- Затем образ без `-upgrade`: `ghcr.io/immich-app/postgres:19-vectorchord1.5.0` (тег без digest). Entrypoint сам находит кластер в `pgdata/19`. При старте Immich создал VectorChord **1.5.0** и пересобрал `clip_index` и `face_index` (секунды; строки `Postgres notice ... am_build` в логе — это INFO, не ошибки).
+- **Лимит памяти БД в override поднят 1g → 3g.** В compose у базы `shared_buffers=2GB` и `maintenance_work_mem=1GB`, при 1g она сидела на 981 МБ и могла получить OOM на пересборке индексов. Override был `root:root` (sudo -n на ryzen не работает) — заменён копией от `sykkyb`, оригинал `docker-compose.override.yml.orig-root`. Копии до pg19: `docker-compose.yml.bak-pre-pg19`, `docker-compose.override.yml.bak-pre-pg19`.
+- Сверка после: 34 532 ассета, 34 508 строк `smart_search`, 22 923 `face_search` (как до апгрейда), оба векторных индекса `indisvalid=true`, API `{"major":4,"minor":0,"patch":1}` по LAN и через публичный `:8443` (200).
+
+**Откат Postgres (пока жив `14.bak`):** остановить стек → удалить `pgdata/19` → вернуть содержимое `pgdata/14.bak` в корень `pgdata` → вернуть compose из `docker-compose.yml.bak-pre-pg19`. `pgdata` — `700` от uid контейнера, с хоста без root не читается: работать через `docker run --rm -v /srv/immich/pgdata:/d <образ> ...` или `docker exec immich_postgres`. Полный откат на v3 — плюс `.env.bak-pre-v4` и восстановление из `pre-v4-dump.sql.gz` в чистый pg14.
+
+**Хвосты:** удалить `pgdata/14.bak` через несколько дней стабильной работы (вторая полная копия базы); Diun перевести на `:v4` (§8 п.21).
+
 ---
 
 ## 7. Где живут креды
@@ -1496,3 +1519,5 @@ ssh ryzen4700 'docker run --rm --network immich_default \
 18. ~~Beryl AX (GL-MT3000) остался на sing-box 1.13.11 и старой панели~~ — **закрыто 2026-12-18**: обновлён тем же набором, что Beryl 7, и забэкаплен (5.3e, `beryl-xray-web-console/UPGRADE-PLAN-4.11.0.md` §13). На обоих Beryl своя сборка sing-box 42,5 МБ (на AX свободно 98 МБ из 140). Остаток: первую прошивку после этих правок на любом Beryl делать дома.
 19. **Совместимость клиентов с Xray на flint2 никто не проверяет автоматически.** Апгрейд Xray 10.11 молча отрезал все клиенты на sing-box < 1.14.9; выяснилось через пять недель. Остальные клиенты (телефоны, чужие устройства из списка 10 учёток) на совместимость не проверялись — судить можно только по `/opt/xray/log/access.log`: кто из `email:` перестал появляться после 10.11.
 20. **`beryl-xray-web-console/scripts/restore-after-upgrade.sh` не ждёт opkg-лок** (замечено 2026-12-20 на flint2, 5.1m): сразу после бута прошивка держит `/var/lock/opkg.lock`, а скрипт Beryl ставит пакеты одной попыткой и при `Could not lock` молча идёт дальше с rc=0. На AX 20.12 сработало (htop встал), но это везение. Перенести `opkg_try` из `flint2-xray-web-console/deploy/restore-after-upgrade.sh`. Не сделано.
+21. **Diun не видит новые релизы Immich** (с 2026-12-22): в `/srv/diun/images.yml` прописан `ghcr.io/immich-app/immich-server:v3`, а Immich переведён на `:v4` (6.10). Тег `v3` больше не обновляется — уведомлений не будет. Файл `root:root` в каталоге `root:root`, правка только с root: заменить строку на `:v4` и `docker restart diun`. Не сделано.
+22. **`/srv/immich/pgdata/14.bak` — старый кластер Postgres 14 после миграции 22.12** (6.10): вторая полная копия БД, только место на NVMe ryzen (в rsnapshot `pgdata` не входит — Pipeline 7 берёт `library/`, где лежат автодампы Immich). Удалить через `docker exec immich_postgres rm -rf /var/lib/postgresql/data/14.bak`, когда Immich неделю работает без проблем. Не сделано.
