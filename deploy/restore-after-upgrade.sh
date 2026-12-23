@@ -188,6 +188,25 @@ if ! grep -q 'mkdir -p /var/lib/samba/private' /etc/rc.local 2>/dev/null; then
     run "sed -i 's|^exit 0|mkdir -p /var/lib/samba/private /var/run/samba/msg.lock /var/lock /var/cache/samba\nexit 0|' /etc/rc.local"
 fi
 
+echo "--- DNS самого роутера в rc.local (HOME-INFRA §5.1n)"
+if ! grep -q '^printf .*options timeout:1' /etc/rc.local 2>/dev/null; then
+    echo "+ DNS-блок (1.1.1.1/8.8.8.8, timeout:1) -> /etc/rc.local и /tmp/resolv.conf"
+    if [ "$DRY" = 0 ]; then
+        { grep -v '^exit 0' /etc/rc.local 2>/dev/null; cat <<'RCDNS'
+
+# 2026-12-23: DNS for the router itself (Xray). 1s timeout instead of 5s.
+# Regular file on purpose: netifd rewrites the resolv.conf.auto symlink target.
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:1 attempts:3\n' > /tmp/resolv.conf.static && mv -f /tmp/resolv.conf.static /tmp/resolv.conf
+
+exit 0
+RCDNS
+        } > /tmp/rc.local.new && sh -n /tmp/rc.local.new && cat /tmp/rc.local.new > /etc/rc.local
+        rm -f /tmp/rc.local.new
+        sh -c "$(grep '^printf .*options timeout:1' /etc/rc.local)"
+    fi
+fi
+[ "$(uci -q get network.wan.peerdns)" = 0 ] || echo "  ВНИМАНИЕ: network.wan.peerdns != 0, WAN берёт DNS провайдера (см. §5.1n)"
+
 # Сразу после первого бута прошивка сама доставляет пакеты (keep_package) и держит
 # /var/lock/opkg.lock ~1 мин: 20.12.2026 из-за этого не встали zoneinfo-asia/transmission/
 # htop/nano, а скрипт вернул rc=0. Поэтому ждём лок (до 180 с) и в конце падаем, если что-то не встало.
@@ -266,6 +285,7 @@ echo "wg peers:       $(uci show wireguard_server 2>/dev/null | grep -c =peers)"
 echo "sda1 mounts:    $(mount | grep -c sda1) (ожидаем 2)"
 echo "smbd:           $(ps | grep -c '[s]mbd')"
 echo "cron lines:     $(crontab -l 2>/dev/null | wc -l)"
+grep -q 'timeout:1' /etc/resolv.conf 2>/dev/null && echo "router DNS:     ok (timeout:1)" || echo "router DNS:     НЕТ timeout:1 -> §5.1n"
 lsmod 2>/dev/null | grep -q port_forward && echo "kmod pf:        loaded" || echo "kmod pf:        NOT LOADED"
 for f in /usr/share/zoneinfo/Asia/Tbilisi /etc/rclone/rclone.conf /etc/system-backup.pass /etc/disk-watchdog.env /www/xray-panel-launcher.js; do ex "$f" && echo "ok:             $f" || echo "MISSING:        $f"; done
 grep -q xray-panel-launcher /www/gl_home.html 2>/dev/null && echo "gl_home patch:  present" || echo "gl_home patch:  ABSENT -> deploy/install.sh flint2"
