@@ -60,7 +60,7 @@
 - **Cron:** `* * * * *` (каждую минуту), пользовательский cron sykkyb
 - **Что:** `docker inspect` для whitelist'а: immich_server, immich_machine_learning, immich_postgres, immich_redis, vanilla-sky-monitor, vanilla-sky-redirect, cloudflared, **domovoy**, **mealie**
 - **Триггер:** контейнер не в state=running ИЛИ Health=unhealthy три раза подряд
-- **Плюс не-докерные чеки:** `mount_media` (`/mnt/media` примонтирован) и `backup_immich` (свежесть rsnapshot, добавлено 2026-08-10)
+- **Плюс не-докерные чеки:** `mount_media` (`/mnt/media` примонтирован) и `backup_immich` (свежесть rsnapshot, добавлено 2026-08-10); с 2026-12-01 ещё четыре для Time Machine Мака: `mount_timemachine`, `backup_timemachine`, `temp_timemachine_disk` и с 2026-12-24 `bonjour_timemachine` (Pipeline 9)
 - **Лог:** `/home/sykkyb/watchdog/watchdog.log` (только фейлы и переходы)
 
 **Чек `backup_immich`** (добавлен 2026-08-10 после того, как ротация молча стояла 50 дней — см. Pipeline 7):
@@ -150,7 +150,7 @@ ssh flint2 'crontab -l | sed "s|^#\(.*hc-ping.com.*\)|\1|" | crontab -'
 
 ---
 
-## 3. Бэкапы — 8 независимых pipeline
+## 3. Бэкапы — 9 независимых pipeline
 
 ```
             ┌─────────────────────────────────────────────────┐
@@ -429,6 +429,27 @@ deploy/backup-xiaomi.sh            # цель по умолчанию — ssh-а
 scp -O ../xiaomi-backups/xiaomi-ac2100-<ts>.tar.gz xiaomi:/tmp/
 ssh xiaomi 'tar xzf /tmp/xiaomi-ac2100-<ts>.tar.gz -C /'
 ssh xiaomi 'reboot'
+```
+
+### Pipeline 9 — Time Machine Мака → ryzen по SMB (`ryzen4700-homesrv/TIMEMACHINE.md`)
+
+**Добавлено 2026-12-01** (в этот документ — 2026-12-24). Сетевой Time Machine домашнего Мака: Micron 2200 512 ГБ (бывший системный диск ryzen, см. 5.2a) в USB-C боксе у ryzen, ext4, точка `/srv/timemachine`, Samba-шара `tm-mac` (пользователь `tmmac`, vfs fruit), объявление по Bonjour через avahi. Бэкап зашифрован паролем TM, пароли — в менеджере паролей. Режим **ручной** (`AutoBackup = 0`); модели LLM исключены. Второе назначение в ротации — локальный `m5p-backup`. Полный runbook, история перегрева и UAS-квирков — `ryzen4700-homesrv/TIMEMACHINE.md` (копия в Obsidian `ryzen-TIMEMACHINE.md`; каталог `ryzen4700-homesrv/` на Mac, не в git).
+
+**Диск ненадёжный, это осознанно:** в SMART 32 036 Media Errors (история перегрева, с 02.12 не растут). Поэтому это только вторая копия. При росте счётчика менять диск, а не чинить историю.
+
+**Защита (ryzen, root-cron раз в минуту):**
+- `/usr/local/sbin/tm-mount-guard` — перемонтирует диск после гонки при загрузке и поднимает smbd; флаг `/etc/timemachine-paused` его глушит;
+- `/usr/local/sbin/tm-disk-health` (раз в 10 мин) — температура и Media Errors через `smartctl -d sntrealtek`, история в `/var/log/tm-disk-health.log`;
+- **`/usr/local/sbin/avahi-guard` (2026-12-24)** — чинит «Мак не видит диск». unattended-upgrade (avahi или libc6) перезапускает avahi-daemon, и новый экземпляр иногда виснет в `registering [home-server.local]`. systemd при этом пишет `active`, диск и smbd в порядке, а Мак падает с `RESULT = 18` / «No route to host», потому что ищет шару по Bonjour. Было 10.12 (4 суток) и 24.12 (9,5 ч). Гард раз в минуту спрашивает собственный avahi (`dig -p 5353 @192.168.100.5 _adisk._tcp.local PTR`, в ответе должно быть `Time\032Machine`). После 2 промахов он делает `systemctl restart avahi-daemon` (не чаще раза в 10 мин) и шлёт в Telegram через `flint2_watchdog_bot` `🟠 AVAHI RESTARTED` или `🔴 AVAHI RESTART FAILED`. `StatusText` у avahi — не сигнал: «starting up» висит и у здорового демона. Исходник — `ryzen4700-homesrv/timemachine/avahi-guard` (на Mac, не в git).
+
+**Алерты в Layer 1 watchdog:** `mount_timemachine`, `backup_timemachine` (свежесть sparsebundle, порог 168 ч из-за ручного режима), `temp_timemachine_disk` (≥ 75 °C), `bonjour_timemachine` (тот же запрос, что у гарда; порог 3 промаха → DOWN приходит, только если перезапуск avahi не помог).
+
+**«Мак не видит диск» — порядок проверки:**
+```sh
+route -n get default | grep gateway                    # 192.168.200.1 = Мак в Wi-Fi Beryl, mDNS через NAT не ходит → на Wi-Fi flint2
+dns-sd -B _adisk._tcp                                  # с Мака: ровно одна запись home-server (Time Machine)
+dig +short -p 5353 @192.168.100.5 _adisk._tcp.local PTR  # объявляет ли ryzen (работает и из-за NAT)
+ssh ryzen4700 'findmnt /srv/timemachine; systemctl is-active smbd avahi-daemon; journalctl -t avahi-guard --since -7d'
 ```
 
 ---
